@@ -1,0 +1,522 @@
+// ======================= CONFIGURATION =======================
+// 🔑 OPENROUTER API KEY (primary)
+const OPENROUTER_API_KEY = 'sk-or-v1 ....'.trim();
+// 🧠 FREE‑ONLY ROUTER (primary)
+const OPENROUTER_MODEL = 'openrouter/free';
+
+// 🔄 HUGGING FACE FALLBACK (FREE – no credit card needed)
+const HF_API_KEY = 'hf_'.trim();
+const HF_MODEL = 'mistralai/Mistral-Nemo-Instruct-2407';  // reliable free model
+const USE_HF_FALLBACK = true;  // set to false to disable fallback
+
+const FULL_DOC_CONTEXT_CHARS = 2000;
+
+// ======================= MENU SETUP =======================
+function onOpen() {
+  const ui = DocumentApp.getUi();
+  const menu = ui.createMenu('Docs AI Assistant');
+  menu.addItem('✨ Improve & Fact-Check', 'improveText');
+  menu.addItem('✅ Fix Grammar Only', 'fixGrammar');
+  menu.addItem('🕵️ Fact-Check Text', 'factCheck');
+  menu.addItem('🧩 Fill in Blanks', 'fillBlanks');
+  menu.addItem('🧩 Fill & Verify (Auto‑correct)', 'fillAndVerify');
+  menu.addSeparator();
+  const reformatMenu = ui.createMenu('🔄 Reformat Tone...');
+  reformatMenu.addItem('Make Formal', 'reformatFormal');
+  reformatMenu.addItem('Make Concise', 'reformatConcise');
+  reformatMenu.addItem('Make Persuasive', 'reformatPersuasive');
+  reformatMenu.addItem('Convert to Bullets', 'reformatBullets');
+  menu.addSubMenu(reformatMenu);
+  menu.addSeparator();
+  menu.addItem('💬 Custom Command...', 'customRevision');
+  menu.addItem('🧠 Fill using Doc Context', 'fillWithContext');
+  menu.addSeparator();
+  menu.addItem('🔁 Toggle Comparison Mode', 'toggleComparisonMode');
+  menu.addItem('✅ Accept Changes', 'acceptDiffChanges');
+  menu.addItem('❌ Disagree (Reject)', 'disagreeDiffChanges');
+  menu.addItem('ℹ️ Model Info (2023 cutoff)', 'showModelInfo');
+  menu.addToUi();
+}
+
+// ======================= INSERT MODE =======================
+function toggleInsertMode() {
+  const props = PropertiesService.getDocumentProperties();
+  const current = props.getProperty('insertMode') === 'true';
+  props.setProperty('insertMode', (!current).toString());
+  DocumentApp.getUi().alert('Insert Mode: ' + (!current ? '🟢 Insert Below' : '🔴 Replace Selection'));
+}
+
+function isInsertMode() {
+  return PropertiesService.getDocumentProperties().getProperty('insertMode') === 'true';
+}
+
+// ======================= COMPARISON MODE =======================
+function toggleComparisonMode() {
+  const props = PropertiesService.getDocumentProperties();
+  const current = props.getProperty('comparisonMode') === 'true';
+  props.setProperty('comparisonMode', (!current).toString());
+  DocumentApp.getUi().alert('Comparison Mode: ' + (!current ? '🟢 ON' : '🔴 OFF'));
+}
+
+function isComparisonMode() {
+  return PropertiesService.getDocumentProperties().getProperty('comparisonMode') === 'true';
+}
+
+function showModelInfo() {
+  DocumentApp.getUi().alert('ℹ️ This free model’s knowledge is only up to early 2023. For recent events, manually verify facts.');
+}
+
+// ======================= FEATURE FUNCTIONS =======================
+
+function improveText() {
+  const text = getSelectedText(); if (!text) return;
+  const system = `You are an expert editor and fact-checker. Improve the flow and vocabulary of the text. CRITICAL: If the text contains blatant factual inaccuracies (e.g., geography, science, history), you MUST correct them. Respond ONLY with the improved text, enclosed in triple backticks (\`\`\` \`\`\`). No pleasantries.`;
+  processSuggestion(system, `Improve: "${text}"`, text);
+}
+
+function fixGrammar() {
+  const text = getSelectedText(); if (!text) return;
+  const system = `You are a strict proofreader. Fix spelling, punctuation, and grammatical errors in the text. Do NOT change the style, tone, or overall vocabulary. Output ONLY the corrected text in triple backticks (\`\`\`).`;
+  processSuggestion(system, `Fix: "${text}"`, text);
+}
+
+function factCheck() {
+  const text = getSelectedText(); if (!text) return;
+  const system = `You are a rigorous fact-checker. Analyze the text for factual errors. If it is entirely correct, reply with exactly "✅ Factually accurate." If there are errors, point them out briefly and provide the corrected version. Output your response in triple backticks (\`\`\`).`;
+  processSuggestion(system, `Check: "${text}"`, text);
+}
+
+function fillBlanks() {
+  const text = getSelectedText(); if (!text) return;
+  const system = `You are an expert at completing texts. Fill all placeholders (___, [ ], { }) intelligently based on context. Output ONLY the completed text enclosed in triple backticks (\`\`\`).`;
+  processSuggestion(system, `Fill: "${text}"`, text);
+}
+
+function fillAndVerify() {
+  const text = getSelectedText();
+  if (!text) return;
+
+  const fillSys = `Fill all placeholders in the text. Output ONLY the completed text in triple backticks.`;
+  const filled = callAIWithFallback(fillSys, `Fill: "${text}"`);
+  if (!filled) return;
+
+  const verifySys = `Fact-check the following text that was generated by filling blanks. Correct any errors while keeping the structure. Output ONLY the corrected text in triple backticks.`;
+  const verified = callAIWithFallback(verifySys, `Verify: "${filled}"`);
+  const finalText = verified || filled;
+
+  if (isComparisonMode()) {
+    replaceWithDiff(text, finalText);
+  } else {
+    if (isInsertMode()) {
+      insertSuggestionBelow(finalText);
+    } else {
+      replaceSelection(finalText);
+    }
+  }
+}
+
+function reformatFormal() {
+  const text = getSelectedText(); if (!text) return;
+  processSuggestion("Rewrite in highly formal, professional tone. Output ONLY text in ```.", `Make formal: "${text}"`, text);
+}
+
+function reformatConcise() {
+  const text = getSelectedText(); if (!text) return;
+  processSuggestion("Make extremely concise, strip fluff. Output ONLY text in ```.", `Concise: "${text}"`, text);
+}
+
+function reformatPersuasive() {
+  const text = getSelectedText(); if (!text) return;
+  processSuggestion("Rewrite to be highly persuasive and compelling. Output ONLY text in ```.", `Persuasive: "${text}"`, text);
+}
+
+function reformatBullets() {
+  const text = getSelectedText(); if (!text) return;
+  processSuggestion("Convert to a clean bulleted list. Output ONLY text in ```.", `Bullets: "${text}"`, text);
+}
+
+function customRevision() {
+  const text = getSelectedText(); if (!text) return;
+  const ui = DocumentApp.getUi();
+  const instruction = ui.prompt('Custom AI Command', 'What should the AI do?', ui.ButtonSet.OK_CANCEL);
+  if (instruction.getSelectedButton() !== ui.Button.OK) return;
+  const cmd = instruction.getResponseText().trim();
+  if (!cmd) return;
+  processSuggestion(`You are an AI assistant executing a precise command. Output ONLY the final result in triple backticks.`, `Original: "${text}"\nCommand: ${cmd}`, text);
+}
+
+function fillWithContext() {
+  const selected = getSelectedText(); if (!selected) return;
+  const docContext = getWholeDocContext();
+  processSuggestion("Complete missing info using the document context. Output ONLY completed text in ```.", `Context: "${docContext}"\nFill: "${selected}"`, selected);
+}
+
+function getWholeDocContext() {
+  const body = DocumentApp.getActiveDocument().getBody().editAsText().getText();
+  return body.length > FULL_DOC_CONTEXT_CHARS ? body.slice(0, FULL_DOC_CONTEXT_CHARS) + '…' : body;
+}
+
+// ======================= ACCEPT / DISAGREE =======================
+function acceptDiffChanges() { processDiffSelection('accept'); }
+function disagreeDiffChanges() { processDiffSelection('disagree'); }
+
+function processDiffSelection(mode) {
+  const selection = DocumentApp.getActiveDocument().getSelection();
+  if (!selection) return;
+  const rangeElements = selection.getRangeElements();
+  if (!rangeElements || rangeElements.length === 0) return;
+
+  for (let reIndex = 0; reIndex < rangeElements.length; reIndex++) {
+    const re = rangeElements[reIndex];
+    const el = re.getElement();
+    if (!el.editAsText) continue;
+    const textObj = el.editAsText();
+    const fullText = textObj.getText();
+    const start = re.isPartial() ? re.getStartOffset() : 0;
+    const end = re.isPartial() ? re.getEndOffsetInclusive() : fullText.length - 1;
+    if (start > end) continue;
+
+    const attrIndices = textObj.getTextAttributeIndices();
+    if (attrIndices.indexOf(start) === -1) attrIndices.push(start);
+    attrIndices.sort((a, b) => a - b);
+    let result = '';
+    for (let idx = 0; idx < attrIndices.length; idx++) {
+      const runStart = attrIndices[idx];
+      const runEnd = (idx + 1 < attrIndices.length) ? attrIndices[idx + 1] - 1 : fullText.length - 1;
+      if (runEnd < start || runStart > end) continue;
+      const segStart = Math.max(runStart, start);
+      const segEnd = Math.min(runEnd, end);
+      if (segStart > segEnd) continue;
+      const runText = fullText.substring(segStart, segEnd + 1);
+
+      const isStrike = textObj.isStrikethrough(segStart);
+      const isUnder = textObj.isUnderline(segStart);
+      const isBold = textObj.isBold(segStart);
+      const color = textObj.getForegroundColor(segStart);
+      const colorNorm = color ? color.toLowerCase() : '';
+
+      const isDel = (isStrike && (colorNorm === '#cc0000' || colorNorm === '#cc0000ff'));
+      const isAdd = (isUnder && isBold && (colorNorm === '#009900' || colorNorm === '#009900ff'));
+
+      if (mode === 'accept') {
+        if (!isDel) result += runText;
+      } else {
+        if (!isAdd) result += runText;
+      }
+    }
+
+    textObj.deleteText(start, end);
+    textObj.insertText(start, result);
+  }
+}
+
+// ======================= SELECTION REPLACEMENT =======================
+
+function replaceSelection(newText) {
+  const selection = DocumentApp.getActiveDocument().getSelection();
+  if (!selection) {
+    DocumentApp.getUi().alert('⚠️ No text selected.');
+    return;
+  }
+  const rangeElements = selection.getRangeElements();
+  if (rangeElements.length === 0) return;
+
+  for (let i = rangeElements.length - 1; i >= 0; i--) {
+    const el = rangeElements[i].getElement();
+    if (!el.editAsText) continue;
+    const textObj = el.editAsText();
+    const start = rangeElements[i].isPartial() ? rangeElements[i].getStartOffset() : 0;
+    const end = rangeElements[i].isPartial() ? rangeElements[i].getEndOffsetInclusive() : textObj.getText().length - 1;
+    textObj.deleteText(start, end);
+  }
+
+  const firstEl = rangeElements[0].getElement();
+  if (!firstEl.editAsText) {
+    DocumentApp.getActiveDocument().getBody().appendParagraph(newText);
+    return;
+  }
+  const textObj = firstEl.editAsText();
+  const insertPos = rangeElements[0].isPartial() ? rangeElements[0].getStartOffset() : 0;
+  textObj.insertText(insertPos, newText);
+}
+
+// ======================= DIFF ENGINE =======================
+function replaceWithDiff(original, modified) {
+  const origTokens = tokenize(original);
+  const modTokens = tokenize(modified);
+  if (origTokens.length === 0 && modTokens.length === 0) return;
+
+  const m = origTokens.length, n = modTokens.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      if (origTokens[i - 1] === modTokens[j - 1]) dp[i][j] = dp[i - 1][j - 1] + 1;
+      else dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
+    }
+  }
+
+  const segments = [];
+  let i = m, j = n;
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && origTokens[i - 1] === modTokens[j - 1]) {
+      segments.unshift({ type: 'equal', text: origTokens[i - 1] });
+      i--; j--;
+    } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
+      segments.unshift({ type: 'insert', text: modTokens[j - 1] });
+      j--;
+    } else {
+      segments.unshift({ type: 'delete', text: origTokens[i - 1] });
+      i--;
+    }
+  }
+
+  const combined = [];
+  segments.forEach(seg => {
+    const last = combined[combined.length - 1];
+    if (last && last.type === seg.type) last.text += seg.text;
+    else combined.push(seg);
+  });
+
+  const selection = DocumentApp.getActiveDocument().getSelection();
+  if (!selection) return;
+  const rangeElements = selection.getRangeElements();
+  if (rangeElements.length === 0) return;
+
+  for (let k = rangeElements.length - 1; k >= 0; k--) {
+    const el = rangeElements[k].getElement();
+    if (!el.editAsText) continue;
+    const textObj = el.editAsText();
+    const start = rangeElements[k].isPartial() ? rangeElements[k].getStartOffset() : 0;
+    const end = rangeElements[k].isPartial() ? rangeElements[k].getEndOffsetInclusive() : textObj.getText().length - 1;
+    textObj.deleteText(start, end);
+  }
+
+  const firstEl = rangeElements[0].getElement();
+  if (!firstEl.editAsText) return;
+  const textObj = firstEl.editAsText();
+  const insertPos = rangeElements[0].isPartial() ? rangeElements[0].getStartOffset() : 0;
+  let cursor = insertPos;
+
+  combined.forEach(seg => {
+    if (!seg.text) return;
+    textObj.insertText(cursor, seg.text);
+    const segStart = cursor;
+    const segEnd = cursor + seg.text.length - 1;
+
+    textObj.setStrikethrough(segStart, segEnd, false);
+    textObj.setUnderline(segStart, segEnd, false);
+    textObj.setBold(segStart, segEnd, false);
+    textObj.setItalic(segStart, segEnd, false);
+    textObj.setForegroundColor(segStart, segEnd, '#000000');
+
+    if (seg.type === 'delete') {
+      textObj.setStrikethrough(segStart, segEnd, true);
+      textObj.setForegroundColor(segStart, segEnd, '#CC0000');
+    } else if (seg.type === 'insert') {
+      textObj.setUnderline(segStart, segEnd, true);
+      textObj.setBold(segStart, segEnd, true);
+      textObj.setForegroundColor(segStart, segEnd, '#009900');
+    }
+    cursor += seg.text.length;
+  });
+}
+
+// ======================= CORE LOGIC =======================
+function processSuggestion(systemPrompt, userPrompt, originalText) {
+  const aiText = callAIWithFallback(systemPrompt, userPrompt);
+  if (!aiText) {
+    DocumentApp.getUi().alert('❌ Both OpenRouter and Hugging Face failed. Check your keys or try again later.');
+    return;
+  }
+  if (isComparisonMode()) {
+    replaceWithDiff(originalText, aiText);
+  } else {
+    if (isInsertMode()) insertSuggestionBelow(aiText);
+    else replaceSelection(aiText);
+  }
+}
+
+// ======================= HELPERS =======================
+function getSelectedText() {
+  const sel = DocumentApp.getActiveDocument().getSelection();
+  if (!sel) return null;
+  const rangeElements = sel.getRangeElements();
+  if (!rangeElements || rangeElements.length === 0) return null;
+  const parts = [];
+  for (let k = 0; k < rangeElements.length; k++) {
+    const re = rangeElements[k];
+    const el = re.getElement();
+    if (!el.editAsText) continue;
+    const textObj = el.asText();
+    if (re.isPartial()) {
+      parts.push(textObj.getText().substring(re.getStartOffset(), re.getEndOffsetInclusive() + 1));
+    } else {
+      parts.push(textObj.getText());
+    }
+  }
+  return parts.join('');
+}
+
+function tokenize(text) {
+  if (!text) return [];
+  const matches = text.match(/[\w'-]+|[\s]+|[^\w\s]+/g) || [];
+  return matches.filter(t => t.length > 0);
+}
+
+function insertSuggestionBelow(newText) {
+  const selection = DocumentApp.getActiveDocument().getSelection();
+  if (!selection) {
+    DocumentApp.getUi().alert('⚠️ No text selected.');
+    return;
+  }
+  const rangeElements = selection.getRangeElements();
+  if (rangeElements.length === 0) return;
+
+  const lastEl = rangeElements[rangeElements.length - 1].getElement();
+  let parent = lastEl.getParent();
+  while (parent && parent.getType && parent.getType() !== DocumentApp.ElementType.PARAGRAPH && parent.getType() !== DocumentApp.ElementType.BODY_SECTION) {
+    parent = parent.getParent();
+  }
+
+  const body = DocumentApp.getActiveDocument().getBody();
+  if (parent && parent.getType && parent.getType() === DocumentApp.ElementType.PARAGRAPH) {
+    const index = body.getChildIndex(parent);
+    body.insertParagraph(index + 1, newText);
+  } else {
+    body.appendParagraph(newText);
+  }
+}
+
+// ======================= API CALLER WITH FALLBACK =======================
+/**
+ * Tries OpenRouter first; if that fails, tries Hugging Face.
+ */
+function callAIWithFallback(systemPrompt, userMessage) {
+  // Primary: OpenRouter
+  const orResult = callOpenRouter(systemPrompt, userMessage);
+  if (orResult !== null) return orResult;
+
+  // Fallback: Hugging Face (if enabled and key is set)
+  if (USE_HF_FALLBACK && HF_API_KEY && !HF_API_KEY.includes('your_huggingface_access_token_here')) {
+    return callHuggingFace(systemPrompt, userMessage);
+  }
+
+  return null;
+}
+
+// ---------- OpenRouter caller ----------
+function callOpenRouter(systemPrompt, userMessage) {
+  if (!OPENROUTER_API_KEY || OPENROUTER_API_KEY.includes('your_openrouter_api_key_here')) {
+    return null;
+  }
+
+  const payload = {
+    model: OPENROUTER_MODEL,
+    messages: [
+      { role: 'system', content: systemPrompt || '' },
+      { role: 'user', content: userMessage || '' }
+    ],
+    temperature: 0.2,
+    max_tokens: 800
+  };
+
+  const options = {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'Authorization': `Bearer ${OPENROUTER_API_KEY}` },
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true
+  };
+
+  const maxAttempts = 3; // fewer retries because we have a fallback
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const response = UrlFetchApp.fetch('https://openrouter.ai/api/v1/chat/completions', options);
+      if (response.getResponseCode() === 200) {
+        const json = JSON.parse(response.getContentText());
+        const content = json.choices?.[0]?.message?.content;
+        if (content) return cleanAIResult(content);
+        return '';
+      }
+      if (response.getResponseCode() === 429 && attempt < maxAttempts) {
+        Utilities.sleep(1500);
+        continue;
+      }
+      // Other errors: stop retrying and return null (fallback will be attempted)
+      return null;
+    } catch (e) {
+      if (attempt === maxAttempts) return null;
+      Utilities.sleep(1500);
+    }
+  }
+  return null;
+}
+
+// ---------- Hugging Face caller ----------
+function callHuggingFace(systemPrompt, userMessage) {
+  const url = `https://api-inference.huggingface.co/models/${HF_MODEL}/v1/chat/completions`;
+
+  const payload = {
+    model: HF_MODEL,
+    messages: [
+      { role: 'system', content: systemPrompt || '' },
+      { role: 'user', content: userMessage || '' }
+    ],
+    temperature: 0.2,
+    max_tokens: 800
+  };
+
+  const options = {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'Authorization': `Bearer ${HF_API_KEY}` },
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true
+  };
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = UrlFetchApp.fetch(url, options);
+      const code = response.getResponseCode();
+      if (code === 200) {
+        const json = JSON.parse(response.getContentText());
+        const content = json.choices?.[0]?.message?.content;
+        if (content) return cleanAIResult(content);
+        return '';
+      }
+      if (code === 503 && attempt < 3) {
+        Utilities.sleep(2000);
+        continue;
+      }
+      if (code === 429 && attempt < 3) {
+        Utilities.sleep(1500);
+        continue;
+      }
+      return null;
+    } catch (e) {
+      if (attempt === 3) return null;
+      Utilities.sleep(1500);
+    }
+  }
+  return null;
+}
+
+// ---------- Clean the AI response ----------
+function cleanAIResult(raw) {
+  let result = raw.trim();
+  // Remove code fences
+  const match = result.match(/```([\s\S]*?)```/);
+  if (match) result = match[1].trim();
+  // Remove leading language identifier
+  result = result.replace(/^(markdown|text|html|json)\s*\n?/i, '');
+  // Strip surrounding matching quotes
+  if (
+    (result.startsWith('"') && result.endsWith('"')) ||
+    (result.startsWith('“') && result.endsWith('”')) ||
+    (result.startsWith("'") && result.endsWith("'")) ||
+    (result.startsWith('‘') && result.endsWith('’'))
+  ) {
+    result = result.slice(1, -1).trim();
+  }
+  return result;
+}
